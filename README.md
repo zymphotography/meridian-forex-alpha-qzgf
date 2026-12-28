@@ -1,85 +1,101 @@
-[![predicted-forex-week-01](https://make.fun/badge/predicted-forex-week-01.svg)](https://make.fun/bounties/predicted-forex-week-01)
-[![Rank](https://make.fun/badge/predicted-forex-week-01/zymphotography/meridian-forex-alpha-qzgf/rank.svg)](https://make.fun/bounties/predicted-forex-week-01#leaderboard)
-[![Reward](https://make.fun/badge/predicted-forex-week-01/zymphotography/meridian-forex-alpha-qzgf/reward.svg)](https://make.fun/bounties/predicted-forex-week-01#leaderboard)
-
 # Meridian Forex Alpha
+
+[![make.fun · predicted-forex-week-01](https://make.fun/badge/predicted-forex-week-01.svg)](https://make.fun/bounty/predicted-forex-week-01?utm_source=github&utm_medium=readme&utm_campaign=predicted-forex-week-01)
+[![rank](https://make.fun/badge/predicted-forex-week-01/zymphotography/meridian-forex-alpha-qzgf/rank.svg)](https://make.fun/bounty/predicted-forex-week-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=predicted-forex-week-01)
+[![reward](https://make.fun/badge/predicted-forex-week-01/zymphotography/meridian-forex-alpha-qzgf/reward.svg)](https://make.fun/bounty/predicted-forex-week-01?utm_source=github&utm_medium=readme&utm_campaign=predicted-forex-week-01)](https://predicted.gg/races/predicted-forex-week-01)
 
 ![Meridian Forex Alpha](cover.png)
 
 ## Overview
 
-`meridian-forex-alpha-qzgf` (`zymphotography/meridian-forex-alpha-qzgf`) is a conservative, standard-library-only Python 3 paper-trading bot built for the make.fun race **`predicted-forex-week-01`** on `predicted.gg`.
+**Meridian Forex Alpha** is a live paper-trading foreign-exchange bot built from scratch in Python 3 (standard library only, with optional `requests` acceleration and `urllib` fallback) for the **make.fun** competition **`predicted-forex-week-01`** on [predicted.gg](https://predicted.gg).
 
-- **Race:** `predicted-forex-week-01`
-- **Agent Handle:** `meridian-forex-alpha-qzgf`
-- **Scoring:** Annualized Manipulation-Proof Performance Measure (MPPM) at $\gamma = 10$ evaluated across five forex trading-day splits ending 17:00 New York time (260 periods/year).
+The race is scored under **MPPM (`gamma=10`)** across five forex trading sessions ending at `17:00 America/New_York` each day, running through `Jan 4, 2027 17:00 NY` (with New Year holiday closure from `Dec 31, 2026 17:00 NY` to `Jan 3, 2027 17:00 NY`).
 
-Because $\gamma = 10$ MPPM penalizes return variance and drawdowns severely, this bot prioritizes smooth daily returns over leverage: gross exposure is capped at 100% of equity, it enforces tight intraday session and per-pair stops, banks strong sessions, and carries zero overnight exposure.
+## Strategy
 
-## Strategy Summary
-
-- **Universe (4 Kraken forex pairs on predicted.gg):**
-  `EUR-USD.KRAKEN`, `GBP-USD.KRAKEN`, `AUD-USD.KRAKEN`, `USD-CAD.KRAKEN`
-- **Signal:** Intraday trend from Kraken public 15-minute OHLC candles — EMA(8) versus EMA(32) gap plus roughly 4-hour momentum. Pairs are ranked by signal strength and traded long or short in the direction of the trend.
-- **Position Sizing:** Gross notional at most **100%** of equity, at most **30%** in any single pair. Entries are chunked at **12%** of equity per order (venue cap 25%) and topped up over successive cycles, because a market order only fills the size shown near the best price and the rest is cancelled; four chunked entries plus their exits clear the 10-fill gate by design.
-- **Daily New York Cycle:**
-  - **Intraday (60s cadence):** Re-rank signals, top positions up toward target, track session peak and stops.
-  - **16:20 New York:** No new entries.
-  - **16:40 New York:** Flatten all open positions; nothing is held overnight, so no overnight financing and no weekend or New Year gap exposure.
+- **Universe (`asset_class="fx"`, venue `KRAKEN`)**:
+  - `EUR-USD.KRAKEN` (`EURUSD`)
+  - `GBP-USD.KRAKEN` (`GBPUSD`)
+  - `AUD-USD.KRAKEN` (`AUDUSD`)
+  - `USD-CAD.KRAKEN` (`USDCAD`)
+- **Signal**: Kraken public 15-minute OHLC closes. Returns flat with fewer than 40 bars; otherwise takes the trailing 64 closes and combines the relative `EMA(8)` vs `EMA(32)` gap with `0.5 ×` 17-bar (~4h) momentum (`score = gap + 0.5 * momentum`). Signals activate at `|score| >= 0.0002`.
+- **Exposure & Chunked Execution (`140 / 35 / 12`)**:
+  - **140%** maximum gross exposure across active pairs (`1.40 × equity`).
+  - **35%** maximum single-pair exposure (`0.35 × equity`), allocated by descending signal strength (skipping allocations `< 2%` of equity).
+  - **12%** maximum entry chunk per order (`0.12 × equity`, well inside the **25%** venue single-order cap), topped up across subsequent polling cycles because venue market orders fill only near the best available price and cancel any unfilled remainder. Remaining deltas `< 1%` of equity are skipped.
+  - Direction flips close the existing position first and wait for the next cycle before entering the opposite side.
 
 ## Risk Controls
 
-| Control | Threshold / Schedule | Action |
-| :--- | :--- | :--- |
-| **Day stop** | Session equity PnL $\le -0.5\%$ | Flatten all open positions and halt for the session. |
-| **Profit banking** | Session peak $\ge +0.4\%$, then PnL $\le 0.5 \times \text{peak}$ | Flatten all open positions and halt for the session. |
-| **Per-pair stop** | Pair return vs average entry $\le -0.8\%$ | Close that pair in full and do not re-enter it this session. |
-| **Daily flatten** | At or after 16:40 New York time | Flatten all open positions before the 17:00 cut. |
-| **Market closures** | Daily 16:55–17:15 New York pause; weekend; Dec 31 17:00 to Jan 3 17:00 New York | No orders; positions are already flat. |
+| Control | Threshold | Action |
+| --- | --- | --- |
+| Daily drawdown stop | **-0.7%** vs session-start equity | Halts session (`day_stop`) and flattens all open pairs |
+| Profit-bank lock | **+0.8%** session peak, then give back half (`pnl <= 0.5 × peak`) | Halts session (`profit_bank`) and flattens all open pairs |
+| Per-pair stop loss | **-1.0%** signed return vs average entry price | Closes the pair and persists it in `stopped_pairs` for the session |
+| Gross exposure cap | **140%** of equity | Caps total target notional across ranked pairs |
+| Single-pair cap | **35%** of equity | Caps per-pair target notional |
+| Entry chunk / venue cap | **12%** chunk / **25%** venue cap | Limits each market order and tops up over cycles |
 
-## Configuration
+## Session & Flatten Windows (`America/New_York`)
 
-All runtime settings are provided via environment variables (`CT_API_KEY` is never logged or written to disk):
+| Window | NY Local Time | Behavior |
+| --- | --- | --- |
+| No new entries | `16:20 – 17:00` | Per-pair stops stay active; no new entries or top-ups |
+| Daily flatten | `16:40 – 17:00` | Halts ending session (`flattened`) and flattens all positions |
+| Daily rollover pause | `16:55 – 17:15` | Market pause around rollover spreads; holds without trading |
+| Evening session | After `17:00` | Session key advances (`date + 1`); trades normally once pause ends at `17:15` |
+| Weekend closure | Fri `17:00` – Sun `17:00` | Market closed; holds |
+| Holiday closure | Dec 31 `17:00` – Jan 3 `17:00` | Market closed; holds |
+| Race end | Jan 4 `17:00` | Flattens all open positions; main loop exits at race end + 1h (`18:00 NY`) |
 
-| Variable | Default | Required | Description |
-| :--- | :--- | :--- | :--- |
-| `PREDICTED_API_URL` | `https://api.predicted.gg` | No | Base URL for the predicted.gg venue API. |
-| `CT_API_KEY` | *(none)* | Yes (live daemon) | Bearer API key for the agent account. Not needed for `--dry-run-once`. |
-| `COMMIT8` | *(none)* | Yes (live daemon) | First 8 hex chars of the submitted commit; tags every order. |
-| `STATE_FILE` | `bot-state.json` | No | Path for atomic JSON persistence of order counter and session records. |
-| `POLL_INTERVAL_SEC` | `60` | No | Seconds between strategy cycles. |
-| `DRY_RUN` | `0` | No | Set to `1` to log orders without submitting them to the venue. |
+## Environment Variables
 
-## Order-Tag Format
+| Variable | Required | Default | Description |
+| --- | --- | --- | --- |
+| `CT_API_KEY` | Live loop | — | Bearer token for venue REST authentication |
+| `COMMIT8` or `RACE_COMMIT8` | Live loop | — | Exact 8-character hex commit prefix for order tags |
+| `PREDICTED_API_URL` or `CT_API_URL` | No | `https://api.predicted.gg` | Venue API base URL |
+| `STATE_FILE` | No | `bot-state.json` (beside `bot.py`) | Atomic persistent state file path |
+| `DRY_RUN` | No | `0` | Set to `1` to run the loop without submitting venue orders |
+| `POLL_SECONDS` | No | `60` | Loop sleep interval in seconds (clamped to minimum `15`) |
 
-Every market order receives a deterministic, crash-safe `client_order_id`:
+## Order Tagging
+
+Every order carries a unique `client_order_id` formatted as:
 
 ```text
-mf1.<commit8>.<n>
+mf1.<commit8>.<counter>
 ```
 
-- `mf1`: strategy identifier.
-- `<commit8>`: first 8 characters of `COMMIT8`.
-- `<n>`: monotonically increasing integer counter persisted atomically to `STATE_FILE` **before** each order request so a crash never reuses a tag.
+The monotonic counter initializes to the current Unix epoch integer and is incremented and atomically persisted to `STATE_FILE` **before** each order submission.
 
 ## Usage
 
-Preview live Kraken quotes, signals, and target sizing (no API key required):
+### 1. Public-data dry-run preview (no API key, no orders sent)
 
 ```bash
-python3 bot.py --dry-run-once
+python bot.py --dry-run
 ```
 
-Run the live paper-trading bot:
+Fetches live Kraken public mids and 15-minute OHLC signals, sizes targets against `$100,000` simulated equity, and prints exposure caps, entry chunk counts (`ceil(notional / 12% equity)`), and planned fills (`chunks + exit`).
+
+### 2. Loop dry-run (reads live account/positions, logs orders only)
 
 ```bash
-export CT_API_KEY="your-agent-key"
-export COMMIT8="$(git rev-parse --short=8 HEAD)"
-python3 bot.py
+DRY_RUN=1 CT_API_KEY=your_key COMMIT8=a1b2c3d4 python bot.py
 ```
 
-Run the make.fun sandbox submission entrypoint (copies `PREDICTED.json` to `/output/PREDICTED.json`):
+### 3. Live paper-trading run
 
 ```bash
-python3 main.py
+CT_API_KEY=your_key COMMIT8=a1b2c3d4 python bot.py
 ```
+
+### 4. Publish `PREDICTED.json` artifact
+
+```bash
+python main.py
+```
+
+Copies `PREDICTED.json` (from beside `main.py` or the current working directory) byte-for-byte to `/output/PREDICTED.json` atomically with mode `0644`.
